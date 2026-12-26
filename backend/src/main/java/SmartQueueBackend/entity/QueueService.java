@@ -71,4 +71,16 @@ public class QueueService {
     public void setActive(Boolean active) {
         this.active = active;
     }
+
+    /** One document per line. */
+    @Column(length = 1000)
+    private String requiredDocuments;
+
+    public String getRequiredDocuments() {
+        return requiredDocuments;
+    }
+
+    public void setRequiredDocuments(String requiredDocuments) {
+        this.requiredDocuments = requiredDocuments;
+    }
 }

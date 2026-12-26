@@ -2,12 +2,11 @@ package SmartQueueBackend.service;
 
 import SmartQueueBackend.dto.AiChatRequest;
 import SmartQueueBackend.dto.AiChatResponse;
-import SmartQueueBackend.entity.QueueService;
-import SmartQueueBackend.repository.CounterRepository;
-import SmartQueueBackend.repository.QueueServiceRepository;
-import SmartQueueBackend.repository.TicketRepository;
+import SmartQueueBackend.dto.Views;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Service;
 
@@ -16,285 +15,177 @@ import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
 import java.time.Duration;
+import java.util.Arrays;
+import java.util.Comparator;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Locale;
+import java.util.Map;
+import java.util.Set;
+import java.util.stream.Collectors;
 
+/** Answers visitor questions with Google Gemini if a key is set, otherwise from the live service catalogue. */
 @Service
 public class AiService {
 
-    private final QueueServiceRepository queueServiceRepository;
-    private final CounterRepository counterRepository;
-    private final TicketRepository ticketRepository;
-    private final ObjectMapper objectMapper;
-    private final HttpClient httpClient;
+    private static final Logger log = LoggerFactory.getLogger(AiService.class);
+    private static final int MAX_QUESTION = 1000;
 
-    @Value("${gemini.api.key:}")
-    private String configuredGeminiApiKey;
+    /** Everyday words, mapped to a word found in the matching service. */
+    private static final Map<String, String> SYNONYMS = Map.ofEntries(
+            Map.entry("loan", "bonafide"), Map.entry("passport", "bonafide"), Map.entry("bus", "bonafide"),
+            Map.entry("scholarship", "bonafide"), Map.entry("letter", "bonafide"), Map.entry("visa", "bonafide"),
+            Map.entry("lost", "id"), Map.entry("badge", "id"), Map.entry("identity", "id"), Map.entry("reprint", "id"),
+            Map.entry("pay", "fee"), Map.entry("challan", "fee"), Map.entry("receipt", "fee"), Map.entry("fine", "fee"),
+            Map.entry("due", "fee"), Map.entry("tuition", "fee"), Map.entry("clearance", "fee"),
+            Map.entry("apply", "admission"), Map.entry("course", "admission"), Map.entry("counselling", "admission"),
+            Map.entry("counseling", "admission"), Map.entry("enquiry", "inquiry"));
+    private static final Set<String> COMMON = Set.of("and", "the", "for", "new", "general", "with", "a", "of", "to",
+            "service", "services", "card", "get", "need", "want", "how", "what", "do", "i", "my", "is", "in");
+    private static final Set<String> WAIT_WORDS = Set.of("wait", "waiting", "time", "crowd", "crowded", "queue",
+            "queues", "busy", "fastest", "shortest", "long", "line", "status");
 
-    public AiService(
-            QueueServiceRepository queueServiceRepository,
-            CounterRepository counterRepository,
-            TicketRepository ticketRepository) {
-        this.queueServiceRepository = queueServiceRepository;
-        this.counterRepository = counterRepository;
-        this.ticketRepository = ticketRepository;
-        this.objectMapper = new ObjectMapper();
-        this.httpClient = HttpClient.newBuilder()
-                .connectTimeout(Duration.ofSeconds(10))
-                .build();
+    private final QueueServiceManager serviceManager;
+    private final ObjectMapper objectMapper = new ObjectMapper();
+    private final HttpClient httpClient = HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(10)).build();
+    private final String configuredKey;
+    private final String model;
+
+    public AiService(QueueServiceManager serviceManager,
+                     @Value("${gemini.api.key:}") String configuredKey,
+                     @Value("${gemini.model:gemini-2.5-flash}") String model) {
+        this.serviceManager = serviceManager;
+        this.configuredKey = configuredKey;
+        this.model = model;
     }
 
     public AiChatResponse processQuery(AiChatRequest request) {
-        String query = request.getMessage() == null ? "" : request.getMessage().trim();
-        String effectiveApiKey = getEffectiveApiKey(request.getApiKey());
+        String question = request.getMessage() == null ? "" : request.getMessage().trim();
+        if (question.length() > MAX_QUESTION) {
+            question = question.substring(0, MAX_QUESTION);
+        }
+        List<Views.ServiceLoad> services = serviceManager.getServices().stream()
+                .filter(Views.ServiceLoad::active).toList();
+        Views.ServiceLoad match = match(question, services);
 
-        List<QueueService> services = queueServiceRepository.findAll();
-        long totalWaiting = ticketRepository.countByStatus("WAITING");
-
-        // Try Calling Google Gemini if key is available
-        if (effectiveApiKey != null && !effectiveApiKey.isBlank()) {
-            try {
-                AiChatResponse geminiResponse = callGeminiApi(query, effectiveApiKey, services, totalWaiting);
-                if (geminiResponse != null && geminiResponse.getReply() != null && !geminiResponse.getReply().isBlank()) {
-                    return geminiResponse;
-                }
-            } catch (Exception ex) {
-                System.err.println("Gemini API call failed, falling back to Knowledge Engine: " + ex.getMessage());
+        String key = request.getApiKey() != null && !request.getApiKey().isBlank()
+                ? request.getApiKey().trim() : configuredKey.trim();
+        if (!key.isEmpty()) {
+            String reply = askGemini(question, key, services);
+            if (reply != null) {
+                return response(reply, match, "GEMINI_AI");
             }
         }
-
-        // Fallback to SmartQueue Built-in Knowledge & Recommendation Engine
-        return fallbackKnowledgeEngine(query, services, totalWaiting);
+        return response(answerFromCatalogue(question, match, services), match, "SMART_KNOWLEDGE_BASE");
     }
 
-    private String getEffectiveApiKey(String clientKey) {
-        if (clientKey != null && !clientKey.isBlank()) {
-            return clientKey.trim();
-        }
-        if (configuredGeminiApiKey != null && !configuredGeminiApiKey.isBlank()) {
-            return configuredGeminiApiKey.trim();
-        }
-        String envKey = System.getenv("GEMINI_API_KEY");
-        if (envKey != null && !envKey.isBlank()) {
-            return envKey.trim();
-        }
-        return null;
+    private static AiChatResponse response(String reply, Views.ServiceLoad match, String source) {
+        return new AiChatResponse(reply,
+                match == null ? null : match.id(),
+                match == null ? null : match.name(),
+                match == null ? "INFO_ONLY" : "JOIN_QUEUE",
+                source,
+                match == null ? 0 : match.estimatedWaitMinutes());
     }
 
-    private AiChatResponse callGeminiApi(String userPrompt, String apiKey, List<QueueService> services, long totalWaiting) {
+    private String askGemini(String question, String key, List<Views.ServiceLoad> services) {
         try {
-            StringBuilder contextBuilder = new StringBuilder();
-            contextBuilder.append("You are SmartQueue Copilot, an AI assistant for a smart queue management system. ")
-                    .append("You assist students and visitors in institutions with required documents, queue status, and services.\n")
-                    .append("Active services:\n");
+            String catalogue = services.stream().map(s -> "- " + s.name() + ": " + s.description()
+                    + " Bring: " + String.join("; ", documents(s))
+                    + ". Waiting now: " + s.waiting() + ". Estimated wait: " + s.estimatedWaitMinutes()
+                    + " min. Open counters: " + s.openCounters()).collect(Collectors.joining("\n"));
+            String instructions = "You are the assistant of SmartQueue, a queue system at a college office. "
+                    + "Answer briefly and kindly in the language of the question, using only the facts below. "
+                    + "If the facts don't cover something, say so and suggest asking at the counter. "
+                    + "Use short markdown lists where they help.\n\nServices right now:\n" + catalogue;
+            String body = objectMapper.writeValueAsString(Map.of(
+                    "system_instruction", Map.of("parts", List.of(Map.of("text", instructions))),
+                    "contents", List.of(Map.of("role", "user", "parts", List.of(Map.of("text", question))))));
 
-            for (QueueService s : services) {
-                long count = ticketRepository.countByService_IdAndStatus(s.getId(), "WAITING");
-                contextBuilder.append("- ID: ").append(s.getId())
-                        .append(", Name: ").append(s.getName())
-                        .append(", Avg Service Time: ").append(s.getAverageServiceTime()).append(" min")
-                        .append(", Current Waiting: ").append(count)
-                        .append(", Desc: ").append(s.getDescription()).append("\n");
-            }
-            contextBuilder.append("Total campus queue waiting: ").append(totalWaiting).append("\n\n")
-                    .append("Provide concise, well-structured, friendly guidance (use markdown bullet points where helpful).\n")
-                    .append("If the user's intent relates to obtaining a service or token, mention the exact service name.");
-
-            String systemAndUserPrompt = contextBuilder + "\n\nUser Question: " + userPrompt;
-
-            String requestBody = objectMapper.writeValueAsString(
-                    java.util.Map.of("contents", List.of(
-                            java.util.Map.of("parts", List.of(
-                                    java.util.Map.of("text", systemAndUserPrompt)
-                            ))
-                    ))
-            );
-
-            // Use gemini-2.5-flash / gemini-flash-latest endpoint
-            String endpointUrl = "https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key=" + apiKey;
-
-            HttpRequest httpRequest = HttpRequest.newBuilder()
-                    .uri(URI.create(endpointUrl))
+            HttpRequest request = HttpRequest.newBuilder()
+                    .uri(URI.create("https://generativelanguage.googleapis.com/v1beta/models/" + model + ":generateContent"))
                     .header("Content-Type", "application/json")
-                    .timeout(Duration.ofSeconds(15))
-                    .POST(HttpRequest.BodyPublishers.ofString(requestBody))
+                    .header("x-goog-api-key", key)
+                    .timeout(Duration.ofSeconds(20))
+                    .POST(HttpRequest.BodyPublishers.ofString(body))
                     .build();
-
-            HttpResponse<String> httpResponse = httpClient.send(httpRequest, HttpResponse.BodyHandlers.ofString());
-
-            if (httpResponse.statusCode() >= 200 && httpResponse.statusCode() < 300) {
-                JsonNode root = objectMapper.readTree(httpResponse.body());
-                JsonNode candidates = root.path("candidates");
-                if (candidates.isArray() && !candidates.isEmpty()) {
-                    JsonNode parts = candidates.get(0).path("content").path("parts");
-                    if (parts.isArray() && !parts.isEmpty()) {
-                        String generatedText = parts.get(0).path("text").asText();
-
-                        // Detect recommended service from query/response
-                        QueueService match = matchService(userPrompt + " " + generatedText, services);
-                        Long recId = match != null ? match.getId() : null;
-                        String recName = match != null ? match.getName() : null;
-                        int estWait = match != null ? match.getAverageServiceTime() : 5;
-                        String action = recId != null ? "JOIN_QUEUE" : "INFO_ONLY";
-
-                        return new AiChatResponse(generatedText, recId, recName, action, "GEMINI_AI", estWait);
-                    }
-                }
+            HttpResponse<String> response = httpClient.send(request, HttpResponse.BodyHandlers.ofString());
+            if (response.statusCode() != 200) {
+                log.warn("Gemini answered with status {}; using the service catalogue instead", response.statusCode());
+                return null;
             }
-        } catch (Exception e) {
-            System.err.println("Error calling Gemini API: " + e.getMessage());
+            JsonNode text = objectMapper.readTree(response.body())
+                    .path("candidates").path(0).path("content").path("parts").path(0).path("text");
+            return text.asText().isBlank() ? null : text.asText();
+        } catch (InterruptedException ex) {
+            Thread.currentThread().interrupt();
+            return null;
+        } catch (Exception ex) {
+            log.warn("Gemini could not be reached ({}); using the service catalogue instead", ex.getClass().getSimpleName());
+            return null;
         }
-        return null;
     }
 
-    private AiChatResponse fallbackKnowledgeEngine(String query, List<QueueService> services, long totalWaiting) {
-        String lower = query.toLowerCase(Locale.ROOT);
-
-        // 1. Bonafide / Certificate Intent
-        if (lower.contains("bonafide") || lower.contains("certificate") || lower.contains("study") || lower.contains("letter") || lower.contains("loan") || lower.contains("bus pass")) {
-            QueueService s = findServiceByName(services, "Bonafide");
-            Long sId = s != null ? s.getId() : 1L;
-            long count = s != null ? ticketRepository.countByService_IdAndStatus(s.getId(), "WAITING") : 1;
-
-            String reply = """
-                ### 📄 Bonafide Certificate Guidelines
-                
-                To obtain a Bonafide Certificate from the administrative counter, please prepare:
-                - **Student Identity Card** (or enrollment number)
-                - **Tuition Fee Clearance Receipt** for the current term
-                - **Formal Purpose Slip** (e.g. for Education Loan, Passport, Bus Pass, or Scholarship)
-                
-                📍 **Processing Desk:** Counter 01 (Academic & Certificates)
-                ⏱️ **Average Service Time:** ~5 minutes
-                👥 **Current Waiting in Line:** %d student(s)
-                
-                You can generate a digital token now to join this queue directly!
-                """.formatted(count);
-
-            return new AiChatResponse(reply, sId, "Bonafide Certificate", "JOIN_QUEUE", "SMART_KNOWLEDGE_BASE", 5);
+    private static String answerFromCatalogue(String question, Views.ServiceLoad match, List<Views.ServiceLoad> services) {
+        if (match != null) {
+            List<String> documents = documents(match);
+            String bring = documents.isEmpty() ? ""
+                    : "\n\n**Bring with you**\n" + documents.stream().map(d -> "- " + d).collect(Collectors.joining("\n"));
+            return "### " + match.name() + "\n" + match.description() + bring + "\n\n" + load(match);
         }
-
-        // 2. ID Card Intent
-        if (lower.contains("id") || lower.contains("card") || lower.contains("identity") || lower.contains("lost id") || lower.contains("badge")) {
-            QueueService s = findServiceByName(services, "ID Card");
-            Long sId = s != null ? s.getId() : 3L;
-            long count = s != null ? ticketRepository.countByService_IdAndStatus(s.getId(), "WAITING") : 1;
-
-            String reply = """
-                ### 💳 ID Card Issuance & Renewal
-                
-                For new student/staff ID cards or lost card replacements:
-                - **Admission / Appointment Letter**
-                - **Two Recent Passport-sized Photographs** (white background)
-                - **Government Photo ID** (Aadhaar / Driving License / Passport)
-                - *If replacing a lost card:* A brief lost-property report or affidavit
-                
-                📍 **Processing Desk:** Counter 02 (Identification)
-                ⏱️ **Average Service Time:** ~8 minutes
-                👥 **Current Waiting in Line:** %d person(s)
-                
-                Click below to get a digital token for ID Card issuance.
-                """.formatted(count);
-
-            return new AiChatResponse(reply, sId, "ID Card Issue/Renewal", "JOIN_QUEUE", "SMART_KNOWLEDGE_BASE", 8);
+        Set<String> words = words(question);
+        if (words.stream().anyMatch(WAIT_WORDS::contains) && !services.isEmpty()) {
+            String lines = services.stream()
+                    .sorted(Comparator.comparingInt(Views.ServiceLoad::estimatedWaitMinutes))
+                    .map(s -> "- **" + s.name() + "**: " + (s.openCounters() == 0 ? "no counter open"
+                            : "about " + s.estimatedWaitMinutes() + " min, " + s.waiting() + " waiting"))
+                    .collect(Collectors.joining("\n"));
+            return "### Waiting times right now\n" + lines;
         }
-
-        // 3. Fee Payment / Accounts Intent
-        if (lower.contains("fee") || lower.contains("pay") || lower.contains("due") || lower.contains("challan") || lower.contains("tuition") || lower.contains("fine")) {
-            QueueService s = findServiceByName(services, "Fee");
-            Long sId = s != null ? s.getId() : 4L;
-            long count = s != null ? ticketRepository.countByService_IdAndStatus(s.getId(), "WAITING") : 0;
-
-            String reply = """
-                ### 💰 Fee Payment & Clearance
-                
-                To clear your tuition fees, exam fees, or fines:
-                - **Student Roll Number / Enrollment ID**
-                - **Fee Challan or Invoice Slip**
-                - **Payment Method:** UPI, Debit/Credit Card, or Demand Draft
-                
-                📍 **Processing Desk:** Counter 03 (Accounts & Fees)
-                ⏱️ **Average Service Time:** ~4 minutes
-                👥 **Current Waiting in Line:** %d student(s)
-                
-                Ready to pay? Reserve your digital token right away.
-                """.formatted(count);
-
-            return new AiChatResponse(reply, sId, "Fee Payment", "JOIN_QUEUE", "SMART_KNOWLEDGE_BASE", 4);
-        }
-
-        // 4. Admissions / Counseling Intent
-        if (lower.contains("admission") || lower.contains("counsel") || lower.contains("course") || lower.contains("join") || lower.contains("apply") || lower.contains("inquiry")) {
-            QueueService s = findServiceByName(services, "Admission");
-            Long sId = s != null ? s.getId() : 5L;
-            long count = s != null ? ticketRepository.countByService_IdAndStatus(s.getId(), "WAITING") : 0;
-
-            String reply = """
-                ### 🎓 Admissions & Academic Counseling
-                
-                For new course inquiries, prospectus, and document submissions:
-                - **10th & 12th Grade Marksheets** (Original & Photocopies)
-                - **Transfer Certificate (TC)** and Conduct Certificate
-                - **Entrance Scorecard** (if applicable)
-                
-                📍 **Processing Desk:** Counter 04 (Counseling Desk)
-                ⏱️ **Average Service Time:** ~10 minutes
-                👥 **Current Waiting in Line:** %d visitor(s)
-                """.formatted(count);
-
-            return new AiChatResponse(reply, sId, "Admissions & Counseling", "JOIN_QUEUE", "SMART_KNOWLEDGE_BASE", 10);
-        }
-
-        // 5. Wait time / Queue health inquiry
-        if (lower.contains("wait") || lower.contains("time") || lower.contains("crowd") || lower.contains("queue") || lower.contains("status")) {
-            String reply = """
-                ### ⏱️ Live Queue Overview
-                
-                Here is the real-time queue status across the facility:
-                - **Total Visitors Waiting:** %d
-                - **Bonafide Certificates:** ~5 min wait
-                - **ID Cards:** ~8 min wait
-                - **Fee Accounts:** ~4 min wait (Fastest queue!)
-                
-                All counters are currently active. You can select any service in the kiosk to generate a digital token pass.
-                """.formatted(totalWaiting);
-
-            return new AiChatResponse(reply, null, null, "INFO_ONLY", "SMART_KNOWLEDGE_BASE", 5);
-        }
-
-        // Default General Greeting & Help
-        String reply = """
-            Hello! I am your **SmartQueue AI Copilot**. I can help you with:
-            
-            - 📄 **Document Requirements** for certificates, ID cards, and receipts
-            - 🏢 **Counter Guidance** on where to go
-            - ⏱️ **Real-time Wait Times** and queue recommendations
-            - 🎫 **Instant Token Generation** for any service
-            
-            What service or inquiry would you like assistance with today?
-            """;
-
-        return new AiChatResponse(reply, null, null, "INFO_ONLY", "SMART_KNOWLEDGE_BASE", 5);
+        return "I can tell you which documents to bring, how long the wait is, and get you a token. "
+                + "These services are open:\n"
+                + services.stream().map(s -> "- **" + s.name() + "**").collect(Collectors.joining("\n"))
+                + "\n\nWhat do you need today?";
     }
 
-    private QueueService findServiceByName(List<QueueService> services, String keyword) {
-        return services.stream()
-                .filter(s -> s.getName().toLowerCase(Locale.ROOT).contains(keyword.toLowerCase(Locale.ROOT)))
-                .findFirst()
-                .orElse(services.isEmpty() ? null : services.get(0));
+    private static String load(Views.ServiceLoad s) {
+        if (s.openCounters() == 0) {
+            return "No counter is open for this service right now.";
+        }
+        String people = s.waiting() == 0 ? "Nobody is waiting" : s.waiting() == 1 ? "1 person is waiting"
+                : s.waiting() + " people are waiting";
+        return people + ". The wait is about **" + s.estimatedWaitMinutes() + " min**.";
     }
 
-    private QueueService matchService(String text, List<QueueService> services) {
-        String lower = text.toLowerCase(Locale.ROOT);
-        for (QueueService s : services) {
-            if (lower.contains(s.getName().toLowerCase(Locale.ROOT))) {
-                return s;
+    private static List<String> documents(Views.ServiceLoad s) {
+        return s.requiredDocuments() == null ? List.of()
+                : s.requiredDocuments().lines().map(String::trim).filter(line -> !line.isEmpty()).toList();
+    }
+
+    /** The service whose name (3 points) and description (1 point) share the most whole words with the question. */
+    static Views.ServiceLoad match(String question, List<Views.ServiceLoad> services) {
+        Set<String> asked = words(question);
+        asked.addAll(asked.stream().map(SYNONYMS::get).filter(w -> w != null).toList());
+        asked.removeAll(COMMON);
+        Views.ServiceLoad best = null;
+        int bestScore = 0;
+        for (Views.ServiceLoad s : services) {
+            Set<String> name = words(s.name());
+            Set<String> description = words(s.description());
+            int score = asked.stream().mapToInt(w -> name.contains(w) ? 3 : description.contains(w) ? 1 : 0).sum();
+            if (score > bestScore) {
+                best = s;
+                bestScore = score;
             }
         }
-        if (lower.contains("bonafide") || lower.contains("certificate")) return findServiceByName(services, "Bonafide");
-        if (lower.contains("id") || lower.contains("card")) return findServiceByName(services, "ID Card");
-        if (lower.contains("fee") || lower.contains("payment")) return findServiceByName(services, "Fee");
-        if (lower.contains("admission") || lower.contains("counseling")) return findServiceByName(services, "Admission");
-        return null;
+        return best;
+    }
+
+    private static Set<String> words(String text) {
+        return Arrays.stream((text == null ? "" : text).toLowerCase(Locale.ROOT).split("[^\\p{L}\\p{N}]+"))
+                .filter(word -> !word.isEmpty())
+                .map(word -> word.length() > 3 && word.endsWith("s") && !word.endsWith("ss")
+                        ? word.substring(0, word.length() - 1) : word)
+                .collect(Collectors.toCollection(HashSet::new));
     }
 }

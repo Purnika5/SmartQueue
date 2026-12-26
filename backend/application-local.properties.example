@@ -1,0 +1,10 @@
+# Copy this file to application-local.properties and fill in your own values.
+spring.datasource.url=jdbc:postgresql://localhost:5433/smart_queue
+spring.datasource.username=postgres
+spring.datasource.password=your-database-password
+
+# Optional: keeps people signed in when the backend restarts (32 characters or more).
+#smartqueue.jwt.secret=
+
+# Optional: lets the assistant use Google Gemini.
+#gemini.api.key=

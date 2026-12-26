@@ -123,4 +123,68 @@ public class Ticket {
     public void setCompletedAt(java.time.LocalDateTime completedAt) {
         this.completedAt = completedAt;
     }
+
+    /** Unguessable code the visitor uses to follow, cancel or rate this ticket. */
+    @Column(unique = true, length = 32)
+    private String trackingCode;
+
+    public String getTrackingCode() {
+        return trackingCode;
+    }
+
+    public void setTrackingCode(String trackingCode) {
+        this.trackingCode = trackingCode;
+    }
+
+    private String visitorName;
+
+    public String getVisitorName() {
+        return visitorName;
+    }
+
+    public void setVisitorName(String visitorName) {
+        this.visitorName = visitorName;
+    }
+
+    private String visitorEmail;
+
+    public String getVisitorEmail() {
+        return visitorEmail;
+    }
+
+    public void setVisitorEmail(String visitorEmail) {
+        this.visitorEmail = visitorEmail;
+    }
+
+    /** Position in line: join time minus the head start given by the priority. Lowest is called first. */
+    private java.time.LocalDateTime effectiveAt;
+
+    public java.time.LocalDateTime getEffectiveAt() {
+        return effectiveAt;
+    }
+
+    public void setEffectiveAt(java.time.LocalDateTime effectiveAt) {
+        this.effectiveAt = effectiveAt;
+    }
+
+    private Integer rating;
+
+    public Integer getRating() {
+        return rating;
+    }
+
+    public void setRating(Integer rating) {
+        this.rating = rating;
+    }
+
+    @Column(length = 500)
+    private String feedback;
+
+    public String getFeedback() {
+        return feedback;
+    }
+
+    public void setFeedback(String feedback) {
+        this.feedback = feedback;
+    }
 }

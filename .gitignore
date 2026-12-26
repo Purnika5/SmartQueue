@@ -3,11 +3,13 @@ node_modules/
 dist/
 build/
 target/
+target-run/
 *.log
 
 # IDE & Editor files
 .idea/
-.vscode/
+.vscode/*
+!.vscode/tasks.json
 *.iml
 *.swp
 *.DS_Store

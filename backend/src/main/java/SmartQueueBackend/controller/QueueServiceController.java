@@ -1,9 +1,11 @@
-
 package SmartQueueBackend.controller;
 
-import SmartQueueBackend.entity.QueueService;
+import SmartQueueBackend.dto.Requests;
+import SmartQueueBackend.dto.Views;
 import SmartQueueBackend.service.QueueServiceManager;
+import jakarta.validation.Valid;
 import org.springframework.web.bind.annotation.*;
+
 import java.util.List;
 
 @RestController
@@ -12,17 +14,22 @@ public class QueueServiceController {
 
     private final QueueServiceManager queueServiceManager;
 
-    @GetMapping
-public List<QueueService> getAllServices() {
-    return queueServiceManager.getAllServices();
-}
-
     public QueueServiceController(QueueServiceManager queueServiceManager) {
         this.queueServiceManager = queueServiceManager;
     }
 
+    @GetMapping
+    public List<Views.ServiceLoad> getAll() {
+        return queueServiceManager.getServices();
+    }
+
     @PostMapping
-    public QueueService createService(@RequestBody QueueService service) {
-        return queueServiceManager.saveService(service);
+    public Views.ServiceLoad create(@Valid @RequestBody Requests.SaveService request) {
+        return queueServiceManager.save(null, request);
+    }
+
+    @PutMapping("/{id}")
+    public Views.ServiceLoad update(@PathVariable Long id, @Valid @RequestBody Requests.SaveService request) {
+        return queueServiceManager.save(id, request);
     }
 }
