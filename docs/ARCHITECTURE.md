@@ -1,184 +1,174 @@
-# SmartQueue Architecture Documentation
+# Architecture
 
-This document describes the internal architecture, design patterns, data flow, concurrency controls, and future architectural roadmaps for **SmartQueue – Smart Queue Management System**.
+- [Overview](#overview)
+- [Backend](#backend)
+- [A ticket's life](#a-tickets-life)
+- [Order of the line](#order-of-the-line)
+- [Several counters at once](#several-counters-at-once)
+- [Estimated wait](#estimated-wait)
+- [Live updates](#live-updates)
+- [Assistant](#assistant)
+- [Website](#website)
+- [Decisions](#decisions)
+- [Limits](#limits)
 
----
-
-## 1. End-to-End System Flow
-
-The diagram below illustrates the end-to-end lifecycle when a visitor interacts with the frontend, sends requests through the reverse proxy to Spring Boot, and persists data into PostgreSQL.
+## Overview
 
 ```mermaid
-sequenceDiagram
-    autonumber
-    actor Visitor as Visitor / Student
-    actor Staff as Counter Staff
-    participant UI as React Frontend (:5173)
-    participant Proxy as Vite Dev Proxy (/api)
-    participant Controller as Spring Boot Controllers (:8080)
-    participant Service as Business Services
-    participant Repo as JPA Repositories
-    participant DB as PostgreSQL 18 (:5433)
-    participant AI as Google Gemini 2.5 Flash API
-
-    %% Customer Join Queue Flow
-    Visitor->>UI: Select Service ("Bonafide Certificate") & Click "Take Ticket"
-    UI->>Proxy: POST /api/queue/join { serviceId: 1, name: "...", priority: "NORMAL" }
-    Proxy->>Controller: Forward to QueueController
-    Controller->>Service: QueueTicketService.joinQueue(request)
-    Service->>Repo: QueueServiceRepository.findById(1)
-    Repo->>DB: SELECT * FROM queue_services WHERE id = 1
-    DB-->>Repo: Service entity
-    Service->>Repo: TicketRepository.countByService_Id(1)
-    Repo->>DB: SELECT count(*) FROM tickets WHERE service_id = 1
-    DB-->>Repo: existingCount
-    Service->>Service: Generate token: "B" + String.format("%03d", existingCount + 1)
-    Service->>Repo: TicketRepository.save(newTicket)
-    Repo->>DB: INSERT INTO tickets (...) VALUES (...)
-    DB-->>Repo: Saved Ticket
-    Repo-->>Service: Ticket entity
-    Service-->>Controller: Ticket entity
-    Controller-->>Proxy: 200 OK + Ticket JSON
-    Proxy-->>UI: 200 OK + Ticket JSON
-    UI->>UI: Store ticket in localStorage & poll status every 4s
-
-    %% Staff Call Next Flow
-    Staff->>UI: Open Staff Terminal & Click "Call Next Customer"
-    UI->>Proxy: POST /api/staff/next?serviceId=1&counterId=1
-    Proxy->>Controller: Forward to StaffController
-    Controller->>Service: QueueTicketService.callNext(serviceId, counterId)
-    Service->>Repo: TicketRepository.findNextWaitingTicket(1) [PESSIMISTIC_WRITE lock]
-    Repo->>DB: SELECT * FROM tickets WHERE service_id = 1 AND status = 'WAITING' FOR UPDATE
-    DB-->>Repo: Next priority ticket (e.g. B001)
-    Service->>DB: UPDATE counters SET status = 'BUSY' WHERE id = 1
-    Service->>DB: UPDATE tickets SET status = 'CALLED', called_at = NOW(), counter_id = 1
-    Service-->>Controller: Updated Ticket
-    Controller-->>UI: 200 OK + Ticket JSON
-    UI->>UI: Play Web Audio chime & announce via Web SpeechSynthesis
+graph TB
+    subgraph Website["Website (React, port 5173 in development)"]
+        Visitor[Visitor pages]
+        Desk[Counter desk]
+        Admin[Admin pages]
+        Display[Hall display]
+    end
+    subgraph Backend["Backend (Spring Boot, port 8080)"]
+        Filter[Session filter and access rules]
+        Controllers --> Services --> Repositories
+        Services --> Live[Live updates]
+    end
+    Website -->|/api, JSON| Filter --> Controllers
+    Live -.->|Server-Sent Events| Website
+    Repositories --> DB[(PostgreSQL)]
+    Services -->|optional| Gemini[Google Gemini]
 ```
 
----
+The website only uses `/api` on its own address. In development Vite passes those requests on to the backend; on a server a web server does (see [Deployment](DEPLOYMENT.md)).
 
-## 2. Layered Architecture (Spring Boot)
+## Backend
 
-The backend follows a classic 5-tier architecture to enforce separation of concerns, maintainability, and clean code principles:
+`backend/src/main/java/SmartQueueBackend`
 
-```
-SmartQueueBackend/
-├── controller/     --> REST API Layer (HTTP handling, query params, path variables)
-├── dto/            --> Data Transfer Objects (contracts for requests and custom responses)
-├── service/        --> Business Logic Layer (queue assignment, wait time formulas, AI fallback)
-├── repository/     --> Data Access Layer (Spring Data JPA interfaces, JPQL, pessimistic locking)
-├── entity/         --> Domain Model Layer (JPA mapped classes with database schema bindings)
-└── security/       --> Security Configuration (CORS, CSRF policies, public endpoints)
-```
+| Package | Contents |
+| :-- | :-- |
+| `controller` | HTTP endpoints. No logic |
+| `service` | `QueueTicketService` (a ticket's life), `WaitEstimator`, `AnalyticsService`, `AiService`, and management of services, counters and users |
+| `repository` | Queries, including the locking ones |
+| `entity` | Database tables. Tickets and users are never returned directly, because they hold personal details |
+| `dto` | `Requests` (validated input) and `Views` (output) |
+| `security` | `TokenService` (sessions), `TokenFilter`, and the access rules in `SecurityConfig` |
+| `events` | `QueueEvent`, and `LiveUpdates` which sends it to browsers |
+| `error` | `ApiException` and its translation to HTTP statuses |
 
-### 2.1 Entity Layer (`entity/`)
-Defines the core database schema mapped using JPA annotations (`@Entity`, `@Table`, `@Id`, `@GeneratedValue`, `@ManyToOne`, `@JoinColumn`):
-- **`User`**: System actors with roles (`CUSTOMER`, `STAFF`, `ADMIN`).
-- **`QueueService`**: The catalog of institutional offerings (e.g., Bonafide Certificates, ID Card Issuance) along with baseline average service duration in minutes.
-- **`Counter`**: Physical or virtual processing stations with operational states (`AVAILABLE`, `BUSY`, `OFFLINE`) and foreign-key link to `QueueService`.
-- **`Ticket`**: The transactional token record tracking timestamps (`createdAt`, `calledAt`, `completedAt`), queue status (`WAITING`, `CALLED`, `COMPLETED`, `SKIPPED`), priority (`NORMAL`, `HIGH`, `URGENT`), and relational associations to `User`, `QueueService`, and `Counter`.
+Two classes sit at the top: `DataInitializer` fills an empty database and upgrades data from earlier versions, and `DailyReset` closes tickets left over from earlier days, at startup and just after midnight.
 
-### 2.2 DTO Layer (`dto/`)
-Decouples internal JPA entities from external network contracts to prevent over-posting vulnerabilities and recursive JSON serialization:
-- `JoinQueueRequest`: Payload for customers joining a queue.
-- `LoginRequest`: Credentials for authenticating users.
-- `AuthResponse`: Authentication confirmation returning user profile and token.
-- `CreateCounterRequest`: Admin payload for registering service counters.
-- `TicketStatusResponse`: Live status envelope containing the ticket, current position ahead in line, and dynamic estimated wait minutes.
-- `QueueBoardResponse`: Aggregated payload for public TV display boards (list of currently called tickets, waiting token list, active counter count).
-- `QueueStatsResponse`: Supervisory metrics for the admin portal.
-- `AiChatRequest` & `AiChatResponse`: Request and response envelopes for the Gemini AI / Knowledge Engine integration.
-
-### 2.3 Repository Layer (`repository/`)
-Inherits from Spring Data's `JpaRepository<T, ID>`:
-- Provides declarative CRUD queries derived from method names (e.g. `countByStatus`, `findByUser_IdOrderByIdDesc`).
-- **Concurrency Protection with Pessimistic Locking**: In `TicketRepository.java`, the `findNextWaitingTicket` method applies `@Lock(LockModeType.PESSIMISTIC_WRITE)`. Under the hood, this translates to a `SELECT ... FOR UPDATE` SQL query in PostgreSQL, preventing multiple staff members at different counters from claiming the same ticket concurrently during peak hours.
-
-### 2.4 Service Layer (`service/`)
-Houses all business rules, orchestration, and transactional boundaries (`@Transactional`):
-- **`QueueTicketService`**: Manages ticket creation, priority sorting, token assignment, status transitions, position calculations, and live board aggregation.
-- **`CounterService`**: Manages counter registration and state updates (`AVAILABLE`, `BUSY`, `OFFLINE`).
-- **`UserService`**: Handles user creation, authentication checks, and visitor resolution.
-- **`QueueServiceManager`**: Manages the catalog of available queue services.
-- **`AiService`**: Orchestrates Google Gemini API queries with an integrated, rule-based fallback knowledge engine.
-
-### 2.5 Controller Layer (`controller/`)
-Exposes HTTP endpoints annotated with `@RestController` and `@RequestMapping`:
-- `AuthController`: User registration, login, and profile lookup.
-- `QueueController`: Customer queue entry, status queries, waiting ticket views, and live board data.
-- `StaffController`: Counter operations (`next`, `complete`, `skip`, `recall`).
-- `CounterController`: Counter directory and status modification.
-- `QueueServiceController`: Service catalog management.
-- `AdminController`: Aggregated analytics and reporting.
-- `AiController`: AI assistant interaction and health checks.
-
----
-
-## 3. Queue Logic, Token Generation & Wait-Time Estimation
-
-### 3.1 Token Number Generation
-Token numbers are created sequentially per service using a clean prefix-based format:
-1. Extract the uppercase initial letter of the service name (e.g., `Bonafide Certificate` &rarr; `B`, `Fee Payment` &rarr; `F`).
-2. Query total existing tickets for this service via `ticketRepository.countByService_Id(service.getId())`.
-3. Concatenate the prefix with a 3-digit zero-padded counter (`existingTickets + 1`).
-   - Example tokens: `B001`, `B002`, `I001`, `F001`.
-
-### 3.2 Priority-First Queue Dispatching
-When a counter staff member calls for the next ticket, the repository evaluates tickets via custom JPQL ordering:
-
-```sql
-SELECT t FROM Ticket t
-WHERE t.service.id = :serviceId
-  AND t.status = 'WAITING'
-ORDER BY 
-    CASE t.priority 
-        WHEN 'URGENT' THEN 1 
-        WHEN 'HIGH' THEN 2 
-        ELSE 3 
-    END ASC,
-    t.id ASC
-```
-
-This guarantees that:
-- Emergency or high-priority tickets jump ahead of standard tickets.
-- Among tickets with the same priority, First-In-First-Out (FIFO) ordering is strictly preserved by ticket ID.
-
-### 3.3 Dynamic Wait-Time Estimation Formula
-When a visitor checks their ticket via `/api/queue/ticket/{ticketId}`, the backend dynamically calculates the estimated wait time:
-
-$$\text{Estimated Wait (minutes)} = \left\lceil \frac{(\text{Position Ahead} + 1) \times \text{Average Service Time}}{\text{Active Counters for this Service}} \right\rceil$$
-
-Adjustments are applied based on priority weighting:
-- `URGENT`: Reduced to $40\%$ of the standard wait time (minimum 1 minute).
-- `HIGH`: Reduced to $70\%$ of the standard wait time (minimum 2 minutes).
-- `NORMAL`: Full calculated duration.
-
-### 3.4 Ticket Lifecycle State Machine
+## A ticket's life
 
 ```mermaid
 stateDiagram-v2
-    [*] --> WAITING: User Joins Queue (/api/queue/join)
-    WAITING --> CALLED: Staff Calls Next (/api/staff/next)
-    CALLED --> CALLED: Staff Recalls (/api/staff/recall)
-    CALLED --> COMPLETED: Service Finished (/api/staff/complete)
-    CALLED --> SKIPPED: Customer No-Show (/api/staff/skip)
-    COMPLETED --> [*]
-    SKIPPED --> [*]
+    [*] --> WAITING: join
+    WAITING --> CALLED: call next
+    WAITING --> CANCELLED: visitor leaves
+    CALLED --> COMPLETED: done
+    CALLED --> SKIPPED: missed
+    CALLED --> WAITING: transfer to another service
+    SKIPPED --> WAITING: back in line
+    WAITING --> EXPIRED: next day
+    CALLED --> EXPIRED: next day
 ```
 
----
+Every change locks the ticket and checks its status first. If two people act on the same ticket, the second gets a clear 409 answer.
 
-## 4. Current vs. Planned Architectural Capabilities
+```mermaid
+sequenceDiagram
+    actor Visitor
+    actor Staff
+    participant API as Backend
+    participant DB as PostgreSQL
+    participant Screens as Open screens
+    Visitor->>API: POST /queue/join
+    API->>DB: lock services, choose number, save ticket
+    API-->>Visitor: token and tracking code
+    API-)Screens: JOINED
+    Staff->>API: POST /staff/next
+    API->>DB: lock the next free ticket
+    API-->>Staff: ticket
+    API-)Screens: CALLED
+    Note over Visitor,Screens: The visitor is alerted and the hall display announces the token
+    Staff->>API: POST /staff/complete
+    API-)Screens: COMPLETED
+    Visitor->>API: POST feedback
+```
 
-To maintain full transparency, the table below highlights what is currently implemented in the codebase versus what is planned for future versions:
+## Order of the line
 
-| Architecture Area | Current Implementation Status | Planned Future Implementation |
-| :--- | :--- | :--- |
-| **Real-Time Updates** | **Implemented via Polling**: React client polls `/api/queue/board` and `/api/queue/ticket/{id}` every 3–8 seconds via `setInterval`. | **Planned**: Spring WebSocket with STOMP & SockJS for real-time pub/sub event broadcasting directly upon status transitions. |
-| **Concurrency & Queue Storage** | **Implemented via Database**: PostgreSQL with JPA Pessimistic Write Locking (`@Lock(LockModeType.PESSIMISTIC_WRITE)`) on the `Ticket` table. | **Planned**: Redis Sorted Sets (`ZSET`) for sub-millisecond in-memory priority queue dispatching, reducing PostgreSQL write lock contention under massive concurrency. |
-| **Authentication & Tokens** | **Implemented for Dev**: Mock token generator (`mock-token-{id}`) and plaintext password checks for rapid prototyping. | **Planned**: Spring Security filter chain with JSON Web Tokens (JWT), BCrypt password hashing, and role-based access control (`@PreAuthorize`). |
-| **AI Integration** | **Implemented**: Direct HTTP integration with Google Gemini 2.5 Flash API via `HttpClient` in `AiService.java`, paired with a comprehensive rule-based knowledge fallback engine for document checklists. | **Planned**: Retrieval-Augmented Generation (RAG) using institutional PDF documents and multilingual audio input/output. |
-| **Audio Announcements** | **Implemented**: Client-side Web Audio API dual-tone chime synthesizer ($587.33\text{ Hz} \to 880\text{ Hz}$) and `window.speechSynthesis` phonetic voice engine in `audio.ts`. | **Planned**: Server-side Webhook dispatch to physical IP-based PA systems and WhatsApp/SMS notification triggers. |
-| **Containerization & CI/CD** | **Implemented Locally**: Standard Maven and npm scripts running locally on Windows/Linux. | **Planned**: Multi-stage `Dockerfile`, `docker-compose.yml` for unified backend/frontend/PostgreSQL startup, and GitHub Actions CI workflow. |
+Each ticket has an `effectiveAt` time: when the visitor joined, minus a head start for priority.
+
+| Priority | Head start |
+| :-- | :-- |
+| `NORMAL` | none |
+| `HIGH` (senior or medical) | 20 minutes |
+| `URGENT` | 60 minutes |
+
+The lowest `effectiveAt` is called first, and the same order gives the "people ahead of you" number, so the two always agree.
+
+With separate priority lanes, a steady flow of urgent visitors could block everyone else. With a head start, a standard visitor who has waited 61 minutes goes before an urgent one who just arrived.
+
+A transferred or missed ticket keeps its `effectiveAt`, so nobody loses the time they already waited.
+
+## Several counters at once
+
+| Situation | Protection |
+| :-- | :-- |
+| Two counters call at the same moment | The ticket is read with `FOR UPDATE SKIP LOCKED`, so each gets a different person without waiting for the other |
+| Two visitors join at the same moment | The service rows are locked while the number is chosen, so numbers aren't repeated |
+| One counter calls twice | The counter row is locked, and a counter with an open ticket can't call another |
+
+Tests cover the first two with 8 counters and 20 visitors at once.
+
+## Estimated wait
+
+```
+handling = (configured minutes × 5 + the last 20 real durations) ÷ (5 + number of durations)
+wait     = (people ahead × handling + busy counters × handling ÷ 2) ÷ open counters
+```
+
+The configured time counts as five visits, so a new service starts with a sensible estimate and then follows reality. Busy counters add half a visit, because on average the person there is halfway through. Visits over 60 minutes are ignored: they are usually forgotten tickets.
+
+## Live updates
+
+```mermaid
+graph LR
+    A[Service changes data] --> B[Transaction commits] --> C[LiveUpdates] --> D[Every open browser] --> E[Each screen reloads its own data]
+```
+
+- Events are sent **after** the commit, so a screen never reloads too early.
+- Events say *what* changed and never contain names. Each screen then asks for the data it is allowed to see.
+- `useLive(load)` in `frontend/src/lib/live.ts` loads data and loads it again on every event. All parts of a page share one connection.
+- If the connection drops, the browser reconnects and catches up. Screens also reload every 20 seconds as a fallback.
+
+## Assistant
+
+With a Gemini key, the question is sent with the current services, documents and waiting times. Without a key, or if Gemini can't be reached, the backend answers from the service list. The service to suggest is always chosen by the backend's own word matching, not by Gemini.
+
+A visitor can also enter their own key. It is kept in their browser and sent with their questions, and the backend doesn't store it.
+
+## Website
+
+`frontend/src`
+
+| Folder | Contents |
+| :-- | :-- |
+| `pages` | One file per screen |
+| `ui` | `VisitorLayout`, `Workspace` (staff and admins), charts, assistant and shared pieces |
+| `lib` | API client, live updates, translations, sound and formatting |
+
+- **Addresses** are kept after `#`, such as `#/track/CODE`, so no server setup is needed for them.
+- **Translations** are in `lib/words.ts`. TypeScript reports an error if a language is missing a word. To add a language, copy one of the lists and add it to `languages`.
+- **Colours** are variables at the top of `index.css`, with a second set for the dark theme.
+
+## Decisions
+
+| Choice | Instead of | Why |
+| :-- | :-- | :-- |
+| Server-Sent Events | WebSockets | Updates only go one way. Plain HTTP, and the browser reconnects by itself |
+| Database locks | A separate queue such as Redis | PostgreSQL already handles this safely, with one less thing to run |
+| Head start for priority | Separate lanes | Nobody waits forever |
+| Tracking codes | Accounts for visitors | Walk-in visitors shouldn't have to register |
+| Role read from the database on every request | Role stored in the session | Removing someone's access works at once |
+
+## Limits
+
+- Open screens are remembered by one backend. Running several copies would need a shared channel, such as PostgreSQL `LISTEN/NOTIFY`.
+- The database structure is updated by Hibernate (`ddl-auto=update`), which adds columns but never removes or renames them. A tool such as Flyway is a better fit once several installations exist.
+- Times are stored without a time zone. The backend, and the people using it, are expected to be in the same one.

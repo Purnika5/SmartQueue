@@ -1,44 +1,51 @@
 package SmartQueueBackend.controller;
 
-import SmartQueueBackend.entity.Ticket;
+import SmartQueueBackend.dto.Views;
 import SmartQueueBackend.service.QueueTicketService;
-import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.*;
 
 @RestController
 @RequestMapping("/api/staff")
 public class StaffController {
 
-    private final QueueTicketService queueTicketService;
+    private final QueueTicketService tickets;
 
-    public StaffController(QueueTicketService queueTicketService) {
-        this.queueTicketService = queueTicketService;
+    public StaffController(QueueTicketService tickets) {
+        this.tickets = tickets;
+    }
+
+    @GetMapping("/desk/{counterId}")
+    public Views.Desk desk(@PathVariable Long counterId) {
+        return tickets.desk(counterId);
     }
 
     @PostMapping("/next")
-    public ResponseEntity<Ticket> callNext(
-            @RequestParam Long serviceId,
-            @RequestParam Long counterId) {
-        return ResponseEntity.ok(queueTicketService.callNext(serviceId, counterId));
+    public Views.TicketView callNext(@RequestParam Long counterId) {
+        return tickets.callNext(counterId);
     }
 
     @PostMapping("/complete/{ticketId}")
-    public ResponseEntity<Ticket> completeTicket(@PathVariable Long ticketId) {
-        return ResponseEntity.ok(queueTicketService.completeTicket(ticketId));
+    public Views.TicketView complete(@PathVariable Long ticketId) {
+        return tickets.complete(ticketId);
     }
 
     @PostMapping("/skip/{ticketId}")
-    public ResponseEntity<Ticket> skipTicket(@PathVariable Long ticketId) {
-        return ResponseEntity.ok(queueTicketService.skipTicket(ticketId));
+    public Views.TicketView skip(@PathVariable Long ticketId) {
+        return tickets.skip(ticketId);
     }
 
     @PostMapping("/recall/{ticketId}")
-    public ResponseEntity<Ticket> recallTicket(@PathVariable Long ticketId) {
-        return ResponseEntity.ok(queueTicketService.recallTicket(ticketId));
+    public Views.TicketView recall(@PathVariable Long ticketId) {
+        return tickets.recall(ticketId);
     }
 
-    @GetMapping("/test")
-    public ResponseEntity<String> testStaff() {
-        return ResponseEntity.ok("Staff API is working");
+    @PostMapping("/requeue/{ticketId}")
+    public Views.TicketView requeue(@PathVariable Long ticketId) {
+        return tickets.requeue(ticketId);
+    }
+
+    @PostMapping("/transfer/{ticketId}")
+    public Views.TicketView transfer(@PathVariable Long ticketId, @RequestParam Long serviceId) {
+        return tickets.transfer(ticketId, serviceId);
     }
 }

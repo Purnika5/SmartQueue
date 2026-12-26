@@ -1,66 +1,53 @@
 package SmartQueueBackend.controller;
 
-import SmartQueueBackend.dto.QueueStatsResponse;
-import SmartQueueBackend.entity.Counter;
-import SmartQueueBackend.entity.QueueService;
-import SmartQueueBackend.repository.CounterRepository;
-import SmartQueueBackend.repository.QueueServiceRepository;
-import SmartQueueBackend.repository.TicketRepository;
+import SmartQueueBackend.dto.Requests;
+import SmartQueueBackend.dto.Views;
+import SmartQueueBackend.service.AnalyticsService;
+import SmartQueueBackend.service.UserService;
+import jakarta.validation.Valid;
+import org.springframework.http.HttpHeaders;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.*;
 
-import java.util.HashMap;
+import java.nio.charset.StandardCharsets;
+import java.time.LocalDate;
 import java.util.List;
-import java.util.Map;
 
 @RestController
 @RequestMapping("/api/admin")
 public class AdminController {
 
-    private final TicketRepository ticketRepository;
-    private final CounterRepository counterRepository;
-    private final QueueServiceRepository queueServiceRepository;
+    private final AnalyticsService analytics;
+    private final UserService users;
 
-    public AdminController(
-            TicketRepository ticketRepository,
-            CounterRepository counterRepository,
-            QueueServiceRepository queueServiceRepository) {
-        this.ticketRepository = ticketRepository;
-        this.counterRepository = counterRepository;
-        this.queueServiceRepository = queueServiceRepository;
+    public AdminController(AnalyticsService analytics, UserService users) {
+        this.analytics = analytics;
+        this.users = users;
     }
 
     @GetMapping("/stats")
-    public ResponseEntity<QueueStatsResponse> getStats() {
-        QueueStatsResponse stats = new QueueStatsResponse();
-        stats.setTotalTickets(ticketRepository.count());
-        stats.setWaitingCount(ticketRepository.countByStatus("WAITING"));
-        stats.setCalledCount(ticketRepository.countByStatus("CALLED"));
-        stats.setCompletedCount(ticketRepository.countByStatus("COMPLETED"));
-        stats.setSkippedCount(ticketRepository.countByStatus("SKIPPED"));
-
-        List<Counter> counters = counterRepository.findAll();
-        long active = counters.stream()
-                .filter(c -> !"OFFLINE".equalsIgnoreCase(c.getStatus()))
-                .count();
-        stats.setActiveCounters((int) active);
-
-        // Approximate average wait time from service estimates
-        stats.setAvgWaitTimeMinutes(7.5);
-
-        Map<String, Long> serviceCounts = new HashMap<>();
-        List<QueueService> services = queueServiceRepository.findAll();
-        for (QueueService service : services) {
-            long waitingForService = ticketRepository.countByService_IdAndStatus(service.getId(), "WAITING");
-            serviceCounts.put(service.getName(), waitingForService);
-        }
-        stats.setServiceQueueCounts(serviceCounts);
-
-        return ResponseEntity.ok(stats);
+    public Views.Stats stats(@RequestParam(defaultValue = "today") String range) {
+        return analytics.stats("week".equals(range));
     }
 
-    @GetMapping("/test")
-    public ResponseEntity<String> testAdmin() {
-        return ResponseEntity.ok("Admin API is working");
+    @GetMapping("/export")
+    public ResponseEntity<byte[]> export(@RequestParam(defaultValue = "today") String range) {
+        // The byte-order mark makes Excel read names in Indian scripts correctly.
+        byte[] body = ("\uFEFF" + analytics.csv("week".equals(range))).getBytes(StandardCharsets.UTF_8);
+        return ResponseEntity.ok()
+                .header(HttpHeaders.CONTENT_TYPE, "text/csv; charset=UTF-8")
+                .header(HttpHeaders.CONTENT_DISPOSITION,
+                        "attachment; filename=\"smartqueue-" + range.replaceAll("[^a-z]", "") + "-" + LocalDate.now() + ".csv\"")
+                .body(body);
+    }
+
+    @GetMapping("/team")
+    public List<Views.UserView> team() {
+        return users.getTeam().stream().map(Views.UserView::of).toList();
+    }
+
+    @PostMapping("/team")
+    public Views.UserView addTeamMember(@Valid @RequestBody Requests.CreateUser request) {
+        return Views.UserView.of(users.createStaff(request));
     }
 }

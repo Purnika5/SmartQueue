@@ -1,11 +1,11 @@
 package SmartQueueBackend.controller;
 
-import SmartQueueBackend.dto.JoinQueueRequest;
-import SmartQueueBackend.dto.QueueBoardResponse;
-import SmartQueueBackend.dto.TicketStatusResponse;
-import SmartQueueBackend.entity.Ticket;
+import SmartQueueBackend.dto.Requests;
+import SmartQueueBackend.dto.Views;
+import SmartQueueBackend.entity.User;
 import SmartQueueBackend.service.QueueTicketService;
-import org.springframework.http.ResponseEntity;
+import jakarta.validation.Valid;
+import org.springframework.security.core.annotation.AuthenticationPrincipal;
 import org.springframework.web.bind.annotation.*;
 
 import java.util.List;
@@ -14,35 +14,39 @@ import java.util.List;
 @RequestMapping("/api/queue")
 public class QueueController {
 
-    private final QueueTicketService queueTicketService;
+    private final QueueTicketService tickets;
 
-    public QueueController(QueueTicketService queueTicketService) {
-        this.queueTicketService = queueTicketService;
+    public QueueController(QueueTicketService tickets) {
+        this.tickets = tickets;
     }
 
     @PostMapping("/join")
-    public ResponseEntity<Ticket> joinQueue(@RequestBody JoinQueueRequest request) {
-        return ResponseEntity.ok(queueTicketService.joinQueue(request));
+    public Views.Tracking join(@Valid @RequestBody Requests.Join request, @AuthenticationPrincipal User user) {
+        return tickets.join(request, user);
     }
 
-    @GetMapping("/ticket/{ticketId}")
-    public ResponseEntity<TicketStatusResponse> getTicketStatus(@PathVariable Long ticketId) {
-        return ResponseEntity.ok(queueTicketService.getTicketStatus(ticketId));
+    @GetMapping("/track/{code}")
+    public Views.Tracking track(@PathVariable String code) {
+        return tickets.track(code);
     }
 
-    @GetMapping("/user/{userId}")
-    public ResponseEntity<List<Ticket>> getUserTickets(@PathVariable Long userId) {
-        return ResponseEntity.ok(queueTicketService.getUserTickets(userId));
+    @PostMapping("/track/{code}/cancel")
+    public Views.Tracking cancel(@PathVariable String code) {
+        return tickets.cancel(code);
+    }
+
+    @PostMapping("/track/{code}/feedback")
+    public Views.Tracking feedback(@PathVariable String code, @Valid @RequestBody Requests.Feedback feedback) {
+        return tickets.rate(code, feedback);
+    }
+
+    @GetMapping("/mine")
+    public List<Views.MyTicket> mine(@AuthenticationPrincipal User user) {
+        return tickets.myTickets(user);
     }
 
     @GetMapping("/board")
-    public ResponseEntity<QueueBoardResponse> getQueueBoard() {
-        return ResponseEntity.ok(queueTicketService.getQueueBoard());
-    }
-
-    @GetMapping("/waiting")
-    public ResponseEntity<List<Ticket>> getWaitingTickets(
-            @RequestParam(required = false) Long serviceId) {
-        return ResponseEntity.ok(queueTicketService.getWaitingTickets(serviceId));
+    public Views.Board board() {
+        return tickets.board();
     }
 }

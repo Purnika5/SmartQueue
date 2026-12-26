@@ -1,9 +1,9 @@
 package SmartQueueBackend.controller;
 
-import SmartQueueBackend.dto.CreateCounterRequest;
+import SmartQueueBackend.dto.Requests;
 import SmartQueueBackend.entity.Counter;
 import SmartQueueBackend.service.CounterService;
-import org.springframework.http.ResponseEntity;
+import jakarta.validation.Valid;
 import org.springframework.web.bind.annotation.*;
 
 import java.util.List;
@@ -19,24 +19,22 @@ public class CounterController {
     }
 
     @GetMapping
-    public ResponseEntity<List<Counter>> getAllCounters() {
-        return ResponseEntity.ok(counterService.getAllCounters());
-    }
-
-    @GetMapping("/service/{serviceId}")
-    public ResponseEntity<List<Counter>> getCountersByService(@PathVariable Long serviceId) {
-        return ResponseEntity.ok(counterService.getCountersByService(serviceId));
+    public List<Counter> getAll() {
+        return counterService.getAll();
     }
 
     @PostMapping
-    public ResponseEntity<Counter> createCounter(@RequestBody CreateCounterRequest request) {
-        return ResponseEntity.ok(counterService.createCounter(request));
+    public Counter create(@Valid @RequestBody Requests.SaveCounter request) {
+        return counterService.create(request);
+    }
+
+    @PutMapping("/{id}")
+    public Counter update(@PathVariable Long id, @Valid @RequestBody Requests.SaveCounter request) {
+        return counterService.update(id, request);
     }
 
     @PutMapping("/{id}/status")
-    public ResponseEntity<Counter> updateStatus(
-            @PathVariable Long id,
-            @RequestParam String status) {
-        return ResponseEntity.ok(counterService.updateCounterStatus(id, status));
+    public Counter setStatus(@PathVariable Long id, @RequestParam String status) {
+        return counterService.setOpen(id, status);
     }
 }

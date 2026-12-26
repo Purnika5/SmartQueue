@@ -1,0 +1,31 @@
+{
+  "version": "2.0.0",
+  "tasks": [
+    {
+      "label": "Run SmartQueue",
+      "dependsOn": ["Backend", "Frontend"],
+      "group": { "kind": "build", "isDefault": true },
+      "problemMatcher": []
+    },
+    {
+      "label": "Backend",
+      "type": "shell",
+      "command": "./mvnw -Doutdir=target-run spring-boot:run",
+      "windows": { "command": ".\\mvnw.cmd -Doutdir=target-run spring-boot:run" },
+      "options": { "cwd": "${workspaceFolder}/backend" },
+      "isBackground": true,
+      "presentation": { "panel": "dedicated", "group": "smartqueue" },
+      "problemMatcher": []
+    },
+    {
+      "label": "Frontend",
+      "type": "shell",
+      "command": "npm install && npm run dev",
+      "windows": { "options": { "cwd": "${workspaceFolder}/frontend", "shell": { "executable": "cmd.exe", "args": ["/d", "/c"] } } },
+      "options": { "cwd": "${workspaceFolder}/frontend" },
+      "isBackground": true,
+      "presentation": { "panel": "dedicated", "group": "smartqueue" },
+      "problemMatcher": []
+    }
+  ]
+}
