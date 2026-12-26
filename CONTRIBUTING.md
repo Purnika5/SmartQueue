@@ -11,7 +11,7 @@ Whether you are fixing a bug, adding new queue dispatching algorithms, enhancing
 Before contributing, ensure your development workstation has:
 - **Operating System:** Windows 10/11, macOS, or modern Linux.
 - **Java Development Kit (JDK):** Version 21 or higher (OpenJDK or Oracle JDK; tested on Java 24).
-- **Node.js:** v18.0.0 or higher (v22+ recommended; includes `npm`).
+- **Node.js:** 20.19 or higher, or 22.12 or higher (includes `npm`).
 - **Database:** PostgreSQL 15+ (tested on PostgreSQL 18, default port `5433` or `5432`).
 - **Git:** Version 2.30+.
 - **IDE:** Visual Studio Code, IntelliJ IDEA, or Eclipse.
@@ -31,7 +31,7 @@ cd SmartQueue
 
 ### Step 2: Configure the Database
 1. Create a PostgreSQL database named `smart_queue`.
-2. Review `backend/src/main/resources/application.properties` and configure your local credentials:
+2. Copy `backend/application-local.properties.example` to `backend/application-local.properties` (ignored by git) and fill in your credentials:
    ```properties
    spring.datasource.url=jdbc:postgresql://localhost:5433/smart_queue
    spring.datasource.username=postgres
@@ -43,7 +43,7 @@ cd SmartQueue
 From the project root in PowerShell:
 ```powershell
 cd backend
-.\mvnw.cmd spring-boot:run
+.\mvnw.cmd -Doutdir=target-run spring-boot:run
 ```
 The backend will build and start listening on `http://localhost:8080`.
 
@@ -95,7 +95,8 @@ We adhere to standard GitHub Flow:
 
 ### Frontend (React / TypeScript / Vite)
 - **TypeScript First**: Avoid using `any`. Define strong interfaces in `src/types.ts`.
-- **Styling**: Maintain the sleek glassmorphic theme using CSS variables defined in `src/index.css`.
+- **Styling**: Use the colour variables at the top of `src/index.css`, and check both the light and dark themes.
+- **Translations**: Put every text visitors read in `src/lib/words.ts`, in all four languages.
 - **Accessibility & UX**: Ensure interactive elements have accessible labels, high-contrast text, and responsive breakpoints.
 - **Linting**: Run `npm run lint` before committing to catch formatting and syntax errors.
 
@@ -131,12 +132,13 @@ We follow the [Conventional Commits](https://www.conventionalcommits.org/) speci
    git rebase main
    ```
 2. **Verify Builds Locally**:
-   - Backend: Run `.\mvnw.cmd test` or `.\mvnw.cmd compile`.
+   - Backend: Run `.\mvnw.cmd test`. See [Testing](docs/TESTING.md) for the database tests.
    - Frontend: Run `npm run build` to ensure TypeScript compilation passes without errors.
 3. **Open a Pull Request**:
    - Provide a clear title following Conventional Commits.
    - Describe what problem the PR solves and the changes introduced.
    - Include screenshots or GIFs if any frontend changes are made.
-   - Check the PR diff to ensure no `.env`, local configuration, or IDE files (`.idea`, `.vscode`) are included.
+   - Check the PR diff to ensure no `.env`, `application-local.properties` or other local configuration is included.
+   - Add a line to [CHANGELOG.md](CHANGELOG.md) if users will notice the change.
 
 Thank you for helping make **SmartQueue** better for everyone!
