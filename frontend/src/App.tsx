@@ -1,154 +1,95 @@
-import { useState, useEffect, useCallback } from 'react';
-import type { QueueService, Counter, Ticket } from './types';
-import { api } from './services/api';
-import { Navbar } from './components/Navbar';
-import { CustomerPortal } from './components/CustomerPortal';
-import { StaffTerminal } from './components/StaffTerminal';
-import { LiveDisplayBoard } from './components/LiveDisplayBoard';
-import { AdminDashboard } from './components/AdminDashboard';
-import { AiCopilot } from './components/AiCopilot';
-import { Layers, Database, Cpu, ShieldCheck } from 'lucide-react';
+import { useCallback, useEffect, useMemo, useState, type ReactNode } from 'react'
+import type { Session } from './types'
+import { getSession, setSession, watchSession } from './lib/api'
+import { useRoute } from './lib/hooks'
+import { initialLanguage, LANGUAGE_KEY, LanguageContext, translator } from './lib/language'
+import { writeStore } from './lib/storage'
+import type { Language } from './lib/words'
+import { Home } from './pages/Home'
+import { Join } from './pages/Join'
+import { Track } from './pages/Track'
+import { Desk } from './pages/Desk'
+import { Display } from './pages/Display'
+import { Overview } from './pages/Overview'
+import { Counters, Ratings, Services, Team } from './pages/Manage'
+import { SignIn } from './pages/SignIn'
+import { VisitorLayout } from './ui/VisitorLayout'
+import { Workspace } from './ui/Workspace'
+import { Notice } from './ui/common'
 
-export function App() {
-  const [activeTab, setActiveTab] = useState<'customer' | 'staff' | 'display' | 'admin'>('customer');
-  const [services, setServices] = useState<QueueService[]>([]);
-  const [counters, setCounters] = useState<Counter[]>([]);
-  const [audioEnabled, setAudioEnabled] = useState(true);
-  const [loading, setLoading] = useState(true);
-
-  const loadInitialData = useCallback(async () => {
-    try {
-      const [servicesData, countersData] = await Promise.all([
-        api.getServices(),
-        api.getCounters(),
-      ]);
-      setServices(servicesData);
-      setCounters(countersData);
-    } catch (err) {
-      console.error('Failed to connect to SmartQueue Backend:', err);
-    } finally {
-      setLoading(false);
-    }
-  }, []);
-
-  useEffect(() => {
-    loadInitialData();
-    const interval = setInterval(loadInitialData, 8000);
-    return () => clearInterval(interval);
-  }, [loadInitialData]);
-
-  const handleTokenGenerated = (ticket: Ticket) => {
-    localStorage.setItem('smartqueue_active_ticket', JSON.stringify(ticket));
-    setActiveTab('customer');
-    loadInitialData();
-  };
-
-  return (
-    <div className="app-container" style={{ minHeight: '100vh', display: 'flex', flexDirection: 'column' }}>
-      <Navbar
-        activeTab={activeTab}
-        setActiveTab={setActiveTab}
-        audioEnabled={audioEnabled}
-        setAudioEnabled={setAudioEnabled}
-      />
-
-      <main className="main-content" style={{ flex: 1 }}>
-        {loading ? (
-          <div style={{ textAlign: 'center', padding: '6rem 1rem' }}>
-            <div className="pulse-dot" style={{ width: 24, height: 24, marginBottom: '1.5rem' }}></div>
-            <h3 style={{ fontSize: '1.25rem', color: '#e2e8f0' }}>Connecting to SmartQueue Backend...</h3>
-            <p style={{ color: 'var(--text-secondary)', fontSize: '0.88rem', marginTop: '0.5rem' }}>
-              Communicating with Spring Boot REST Services & PostgreSQL database.
-            </p>
-          </div>
-        ) : (
-          <>
-            {activeTab === 'customer' && (
-              <CustomerPortal
-                services={services}
-                audioEnabled={audioEnabled}
-                onTokenGenerated={handleTokenGenerated}
-              />
-            )}
-
-            {activeTab === 'staff' && (
-              <StaffTerminal
-                counters={counters}
-                services={services}
-                audioEnabled={audioEnabled}
-                onCounterUpdated={loadInitialData}
-              />
-            )}
-
-            {activeTab === 'display' && (
-              <LiveDisplayBoard
-                counters={counters}
-                audioEnabled={audioEnabled}
-              />
-            )}
-
-            {activeTab === 'admin' && (
-              <AdminDashboard
-                services={services}
-                counters={counters}
-                onRefreshAll={loadInitialData}
-              />
-            )}
-          </>
-        )}
-      </main>
-
-      {/* Floating Gemini AI Copilot */}
-      <AiCopilot
-        services={services}
-        onTokenGenerated={handleTokenGenerated}
-      />
-
-      {/* Footer */}
-      <footer
-        style={{
-          borderTop: '1px solid var(--border-subtle)',
-          padding: '1.75rem 2rem',
-          background: 'rgba(9, 13, 22, 0.9)',
-          marginTop: 'auto',
-        }}
-      >
-        <div
-          style={{
-            maxWidth: '1320px',
-            margin: '0 auto',
-            display: 'flex',
-            justifyContent: 'space-between',
-            alignItems: 'center',
-            flexWrap: 'wrap',
-            gap: '1rem',
-          }}
-        >
-          <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
-            <div style={{ width: 22, height: 22, borderRadius: 6, background: 'var(--primary-gradient)', display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
-              <Layers size={13} color="#ffffff" />
-            </div>
-            <span style={{ fontSize: '0.85rem', fontWeight: 700, color: '#f8fafc' }}>SmartQueue</span>
-            <span style={{ fontSize: '0.78rem', color: 'var(--text-muted)' }}>
-              &copy; {new Date().getFullYear()} Intelligent Queue Management System
-            </span>
-          </div>
-
-          <div style={{ display: 'flex', alignItems: 'center', gap: '1.25rem', fontSize: '0.78rem', color: 'var(--text-secondary)' }}>
-            <span style={{ display: 'flex', alignItems: 'center', gap: '5px' }}>
-              <Cpu size={14} color="#6366f1" /> Java 21 / Spring Boot 4
-            </span>
-            <span style={{ display: 'flex', alignItems: 'center', gap: '5px' }}>
-              <Database size={14} color="#06b6d4" /> PostgreSQL 18
-            </span>
-            <span style={{ display: 'flex', alignItems: 'center', gap: '5px' }}>
-              <ShieldCheck size={14} color="#10b981" /> React 19 + TypeScript
-            </span>
-          </div>
-        </div>
-      </footer>
-    </div>
-  );
+const workspacePages: Record<string, { page: ReactNode; admin?: boolean }> = {
+  staff: { page: <Desk /> },
+  admin: { page: <Overview />, admin: true },
+  'admin/services': { page: <Services />, admin: true },
+  'admin/counters': { page: <Counters />, admin: true },
+  'admin/ratings': { page: <Ratings />, admin: true },
+  'admin/team': { page: <Team />, admin: true },
 }
 
-export default App;
+function useTheme() {
+  const [theme, setTheme] = useState(() => document.documentElement.dataset.theme ?? 'light')
+  const toggle = useCallback(() => {
+    setTheme((current) => {
+      const next = current === 'dark' ? 'light' : 'dark'
+      document.documentElement.dataset.theme = next
+      try {
+        localStorage.setItem('smartqueue_theme', next)
+      } catch { /* The choice lasts until the page is closed. */ }
+      return next
+    })
+  }, [])
+  return { theme, toggle }
+}
+
+export function App() {
+  const route = useRoute()
+  const [page = '', detail] = route
+  const path = route.join('/')
+  const [session, updateSession] = useState<Session | null>(getSession)
+  const [language, setLanguage] = useState<Language>(initialLanguage)
+  const theme = useTheme()
+
+  useEffect(() => watchSession(updateSession), [])
+  useEffect(() => {
+    document.documentElement.lang = language
+  }, [language])
+
+  const languageValue = useMemo(() => ({
+    language,
+    setLanguage: (next: Language) => {
+      setLanguage(next)
+      writeStore(LANGUAGE_KEY, next)
+    },
+    t: translator(language),
+  }), [language])
+
+  if (page === 'display') return <Display />
+
+  const target = workspacePages[path]
+  if (target) {
+    const role = session?.user.role
+    if (session && (role === 'ADMIN' || (role === 'STAFF' && !target.admin))) {
+      return <Workspace path={path} session={session} theme={theme}>{target.page}</Workspace>
+    }
+    return (
+      <LanguageContext value={languageValue}>
+        <VisitorLayout page="signin" session={session} theme={theme}>
+          {session && <Notice><span>{session.user.name}, your account can’t open this page. <button type="button" className="link" onClick={() => setSession(null)}>Sign out</button> to use another one.</span></Notice>}
+          <SignIn staff />
+        </VisitorLayout>
+      </LanguageContext>
+    )
+  }
+
+  return (
+    <LanguageContext value={languageValue}>
+      <VisitorLayout page={page} session={session} theme={theme}>
+        {page === '' ? <Home />
+          : page === 'join' ? <Join session={session} serviceId={detail ? Number(detail) : null} />
+          : page === 'track' ? <Track key={detail ?? ''} code={detail} session={session} />
+          : page === 'signin' ? <SignIn />
+          : <Notice tone="info"><span>That page doesn’t exist. <a href="#/">Go to the home page</a></span></Notice>}
+      </VisitorLayout>
+    </LanguageContext>
+  )
+}
